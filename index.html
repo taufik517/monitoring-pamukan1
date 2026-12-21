@@ -124,6 +124,7 @@ footer.src{font-size:11px;color:var(--abu);padding:14px 22px;}
         <div class="status" id="statusline"><span class="dot off"></span>Belum ada data - unggah Excel tiap estate di halaman &ldquo;Data &amp; Sumber&rdquo;</div>
       </div>
       <div class="btnrow">
+        <button class="btn" id="btnRefresh" style="display:none">&#8635; Refresh Data</button>
         <button class="btn" id="btnLock">&#128274; Admin</button>
         <button class="btn" id="btnPrint" disabled>&#128438; Cetak / PDF</button>
         <button class="btn" id="btnInstall" style="display:none">&#11014; Instal Aplikasi</button>
@@ -182,6 +183,19 @@ const ESTATES = [
 const WB = {}; ESTATES.forEach(e=>WB[e.code]=null);
 // SUM[code] = ringkasan hasil parse untuk estate itu (null kalau belum ada data)
 const SUM = {}; ESTATES.forEach(e=>SUM[e.code]=null);
+// SRC[code] = "auto" (sinkron otomatis) | "manual" (upload manual) | null
+const SRC = {}; ESTATES.forEach(e=>SRC[e.code]=null);
+
+// ---------- SINKRON OTOMATIS (Google Apps Script, satu script untuk semua estate) ----------
+// Isi syncUrl dengan Web App URL Apps Script multi-estate (lihat BACA_DULU_PAMUKAN1.txt)
+// untuk mengaktifkan sinkron otomatis semua estate sekaligus. Biarkan kosong untuk
+// tetap memakai mode upload manual per estate (fallback, lihat halaman "Data & Sumber").
+const CONFIG = {
+  syncUrl: "", // diisi setelah Apps Script multi-estate dideploy
+  token: "pamukan1-2026",
+  autoRefreshMinutes: 20,
+};
+let autoSyncTimer = null;
 
 const BLN_ID = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
 const fmt0 = n => (n==null||isNaN(n)) ? "-" : Math.round(n).toLocaleString("id-ID");
@@ -313,6 +327,7 @@ function buildEstateUploadUI(){
           try{ localStorage.setItem("pam1_"+e.code+"_wb_b64", arrayBufferToBase64(evt.target.result)); }
           catch(err){ console.warn("Gagal menyimpan ke localStorage:", err); }
           SUM[e.code] = buildSummary(wb);
+          SRC[e.code] = "manual";
           renderAll();
         }catch(err){ alert("Gagal membaca file "+e.code+": "+err.message); }
       };
@@ -329,15 +344,60 @@ function restoreFromStorage(){
         const wb = XLSX.read(base64ToArrayBuffer(b64), {type:"array", cellDates:true});
         WB[e.code] = wb;
         SUM[e.code] = buildSummary(wb);
+        SRC[e.code] = "manual";
       }catch(err){ console.warn("Gagal memuat data tersimpan untuk "+e.code+":", err); }
     }
   });
 }
 
+// ---------- sinkron otomatis: ambil ringkasan SEMUA estate sekaligus dari Apps Script ----------
+async function tryAutoSyncAll(force){
+  if(!CONFIG.syncUrl) return false;
+  try{
+    const u = new URL(CONFIG.syncUrl);
+    u.searchParams.set("token", CONFIG.token);
+    u.searchParams.set("all","1");
+    if(force) u.searchParams.set("refresh","1");
+    const res = await fetch(u.toString(), {cache:"no-store"});
+    const json = await res.json();
+    if(!json.ok) throw new Error(json.error||"Respons Apps Script tidak OK.");
+    ESTATES.forEach(e=>{
+      const r = json.estates ? json.estates[e.code] : null;
+      if(r && r.ok && r.summary && r.summary.tgl){
+        const s = r.summary;
+        s.tgl = new Date(s.tgl+"T00:00:00");
+        SUM[e.code] = s;
+        SRC[e.code] = "auto";
+      }
+      // kalau estate ini belum siap di sisi Apps Script (folder/file belum ada),
+      // biarkan data manual (kalau ada) tetap tampil - tidak ditimpa.
+    });
+    renderAll();
+    scheduleAutoSyncAll();
+    return true;
+  }catch(err){
+    console.warn("Sinkron otomatis gagal, memakai data manual (jika ada):", err);
+    return false;
+  }
+}
+function scheduleAutoSyncAll(){
+  if(autoSyncTimer) clearInterval(autoSyncTimer);
+  if(!CONFIG.syncUrl || !CONFIG.autoRefreshMinutes) return;
+  autoSyncTimer = setInterval(()=>tryAutoSyncAll(false), CONFIG.autoRefreshMinutes*60*1000);
+}
+document.getElementById("btnRefresh").onclick = async ()=>{
+  const btn = document.getElementById("btnRefresh");
+  btn.disabled = true; btn.textContent = "\u21BB Menyinkron...";
+  const ok = await tryAutoSyncAll(true);
+  btn.disabled = false; btn.textContent = "\u21BB Refresh Data";
+  if(!ok) alert("Sinkron otomatis gagal atau belum diaktifkan. Memakai data upload manual (jika ada).");
+};
+
 // ---------- render ----------
 function renderAll(){
   const anyData = ESTATES.some(e=>SUM[e.code] && SUM[e.code].tgl);
   document.getElementById("btnPrint").disabled = !anyData;
+  document.getElementById("btnRefresh").style.display = CONFIG.syncUrl ? "inline-block" : "none";
   document.getElementById("statusline").innerHTML = anyData
     ? `<span class="dot on"></span>${ESTATES.filter(e=>SUM[e.code]&&SUM[e.code].tgl).length} dari ${ESTATES.length} estate sudah ada data`
     : `<span class="dot off"></span>Belum ada data - unggah Excel tiap estate di halaman &ldquo;Data &amp; Sumber&rdquo;`;
@@ -356,7 +416,8 @@ function renderEstateStatus(){
     const nama = localStorage.getItem("pam1_"+e.code+"_wb_name");
     const waktu = localStorage.getItem("pam1_"+e.code+"_wb_time");
     if(s && s.tgl){
-      box.innerHTML = `<span class="badge ok">Ada data</span><br>Tgl laporan: <b>${s.tgl.toLocaleDateString("id-ID")}</b><br>File: ${nama||"-"}`;
+      const srcLabel = SRC[e.code]==="auto" ? "Sinkron otomatis (Google Drive)" : "Upload manual";
+      box.innerHTML = `<span class="badge ok">Ada data</span> <span class="badge ${SRC[e.code]==="auto"?"na":"warn"}" style="background:${SRC[e.code]==="auto"?"#E3F2FD":"#eee"};color:${SRC[e.code]==="auto"?"#0d47a1":"#555"}">${srcLabel}</span><br>Tgl laporan: <b>${s.tgl.toLocaleDateString("id-ID")}</b><br>File: ${nama||"-"}`;
     } else if(nama){
       box.innerHTML = `<span class="badge warn">Terunggah, tak terbaca</span><br>${s&&s.warnings.length?s.warnings.join("<br>"):"Periksa format file."}`;
     } else {
@@ -471,6 +532,7 @@ if("serviceWorker" in navigator && location.protocol.startsWith("http") && docum
 buildEstateUploadUI();
 restoreFromStorage();
 renderAll();
+tryAutoSyncAll(false);
 </script>
 </body>
 </html>
