@@ -141,7 +141,7 @@ footer.src{font-size:11px;color:var(--abu);padding:14px 22px;}
           <div class="card"><h3>Ringkasan per Estate</h3><div id="rankEstateBox"></div></div>
         </div>
         <div class="card"><h3>Detail per Estate</h3><div class="tablewrap"><table id="tblEstate"></table></div></div>
-        <div style="margin-top:8px;font-size:11px;color:var(--abu)">Dihitung dari file Excel per estate yang diunggah (klik &ldquo;Data &amp; Sumber&rdquo; untuk melihat status tiap estate). Estate yang belum punya data belum dihitung ke total gabungan.</div>
+        <div style="margin-top:8px;font-size:11px;color:var(--abu)">Dihitung dari file Excel per estate yang diunggah (klik &ldquo;Data &amp; Sumber&rdquo; untuk melihat status tiap estate). Estate yang belum punya data belum dihitung ke total gabungan. Kolom &ldquo;Hari Ini&rdquo; bertanda (*) berarti estate itu &ldquo;tertinggal&rdquo; - tanggal laporannya belum sama dengan tanggal terbaru, sehingga angkanya TIDAK ikut dijumlah di kartu &ldquo;Produksi Hari Ini (PAM I)&rdquo; di atas (tapi tetap dihitung normal di MTD, YTD, dan Program FY).</div>
       </div>
     </section>
 
@@ -432,20 +432,37 @@ function renderDashboard(){
   document.getElementById("noteParsial").style.display = missing.length ? "block" : "none";
   if(missing.length) document.getElementById("noteParsial").innerHTML = `<b>Data parsial:</b> ${missing.map(e=>e.code).join(", ")} belum punya data, belum ikut dihitung ke total gabungan di bawah.`;
 
+  // tanggal acuan = tanggal laporan TERBARU di antara estate yang sudah ada data.
+  // Kartu "Produksi Hari Ini" HANYA menjumlah estate yang tanggal lapornya sama
+  // dengan tanggal acuan ini; estate yang laporannya lebih lama ditandai "tertinggal"
+  // dan tidak ikut dijumlah di kartu ini (tapi tetap ikut di MTD/YTD/Program FY).
+  function sameDate(a,b){ return a && b && a.getFullYear()===b.getFullYear() && a.getMonth()===b.getMonth() && a.getDate()===b.getDate(); }
+  let tglAcuan = null;
+  withData.forEach(e=>{ const t = SUM[e.code].tgl; if(t && (!tglAcuan || t > tglAcuan)) tglAcuan = t; });
+  const estUpToDate = withData.filter(e=>sameDate(SUM[e.code].tgl, tglAcuan));
+  const estTertinggal = withData.filter(e=>!sameDate(SUM[e.code].tgl, tglAcuan));
+
   let sumHariIni=0, sumBgtHariIni=0, sumMtdA=0, sumMtdB=0, sumYtdA=0, sumYtdB=0, sumFy=0;
   withData.forEach(e=>{
     const v = SUM[e.code].total.vals;
-    sumHariIni += v[0]||0; sumBgtHariIni += v[1]||0;
     sumMtdA += v[5]||0; sumMtdB += v[6]||0;
     sumYtdA += v[10]||0; sumYtdB += v[11]||0;
     sumFy += v[15]||0;
+  });
+  estUpToDate.forEach(e=>{
+    const v = SUM[e.code].total.vals;
+    sumHariIni += v[0]||0; sumBgtHariIni += v[1]||0;
   });
   const sisaFY = sumFy - sumYtdA;
   const card4 = sisaFY > 0.5
     ? {label:"Sisa Program FY (PAM I)", val: fmt0(sisaFY)+" MT", sub:"Dari "+withData.length+" estate dengan data"}
     : {label:"Sisa Program FY (PAM I)", val: "Tercapai", sub:"Capaian FY "+pct1(sumFy?sumYtdA/sumFy:null)};
+  const tglAcuanStr = tglAcuan ? tglAcuan.toLocaleDateString("id-ID",{day:"numeric",month:"short",year:"numeric"}) : "-";
+  const hariIniSub = estTertinggal.length
+    ? `Per ${tglAcuanStr} &middot; ${estUpToDate.length}/${withData.length} estate &middot; <span style="color:#D9534F">${estTertinggal.map(e=>e.code).join(", ")} tertinggal</span>`
+    : `Per ${tglAcuanStr} &middot; Budget ${fmt0(sumBgtHariIni)} MT &middot; ${pct1(sumHariIni&&sumBgtHariIni?sumHariIni/sumBgtHariIni:null)}`;
   const cards = [
-    {label:"Produksi Hari Ini (PAM I)", val: fmt0(sumHariIni)+" MT", sub:"Budget "+fmt0(sumBgtHariIni)+" MT &middot; "+pct1(sumHariIni&&sumBgtHariIni?sumHariIni/sumBgtHariIni:null)},
+    {label:"Produksi Hari Ini (PAM I)", val: fmt0(sumHariIni)+" MT", sub: hariIniSub},
     {label:"MTD (PAM I)", val: fmt0(sumMtdA)+" MT", sub:"Budget "+fmt0(sumMtdB)+" MT &middot; "+pct1(sumMtdA&&sumMtdB?sumMtdA/sumMtdB:null)},
     {label:"YTD (PAM I)", val: fmt0(sumYtdA)+" MT", sub:"Budget "+fmt0(sumYtdB)+" MT &middot; Capaian "+pct1(sumFy?sumYtdA/sumFy:null)},
     card4,
@@ -472,12 +489,15 @@ function renderDashboard(){
   const rowsHtml = ESTATES.map(e=>{
     const s = SUM[e.code];
     if(!s || !s.total){
-      return `<tr><td>${e.code}</td><td colspan="7" style="text-align:center;color:var(--abu)">Belum ada data</td></tr>`;
+      return `<tr><td>${e.code}</td><td colspan="8" style="text-align:center;color:var(--abu)">Belum ada data</td></tr>`;
     }
     const v = s.total.vals;
+    const isLate = tglAcuan && !sameDate(s.tgl, tglAcuan);
+    const tglStr = s.tgl ? s.tgl.toLocaleDateString("id-ID",{day:"numeric",month:"short"}) : "-";
     return `<tr>
       <td>${e.code}</td>
-      <td>${fmt0(v[0])}</td>
+      <td>${tglStr}${isLate?' <span style="color:#D9534F;font-size:10px;white-space:nowrap">(tertinggal)</span>':''}</td>
+      <td style="${isLate?"color:var(--abu)":""}">${fmt0(v[0])}${isLate?"*":""}</td>
       <td>${fmt0(v[5])}</td>
       <td>${fmt0(v[6])}</td>
       <td>${pct1(v[5]&&v[6]?v[5]/v[6]:null)}</td>
@@ -487,7 +507,7 @@ function renderDashboard(){
     </tr>`;
   }).join("");
   document.getElementById("tblEstate").innerHTML = `<thead><tr>
-    <th style="text-align:left">Estate</th><th>Hari Ini</th><th>MTD Act</th><th>MTD Bgt</th><th>MTD %</th><th>YTD Act</th><th>Program FY</th><th>Capaian FY</th>
+    <th style="text-align:left">Estate</th><th>Tgl Lapor</th><th>Hari Ini</th><th>MTD Act</th><th>MTD Bgt</th><th>MTD %</th><th>YTD Act</th><th>Program FY</th><th>Capaian FY</th>
   </tr></thead><tbody>${rowsHtml}</tbody>`;
 }
 function renderRanking(){
