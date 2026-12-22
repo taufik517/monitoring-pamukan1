@@ -399,7 +399,7 @@ function renderAll(){
   document.getElementById("btnPrint").disabled = !anyData;
   document.getElementById("btnRefresh").style.display = CONFIG.syncUrl ? "inline-block" : "none";
   document.getElementById("statusline").innerHTML = anyData
-    ? `<span class="dot on"></span>${ESTATES.filter(e=>SUM[e.code]&&SUM[e.code].tgl).length} dari ${ESTATES.length} estate sudah ada data`
+    ? `<span class="dot on"></span>${ESTATES.filter(e=>SUM[e.code]&&SUM[e.code].total).length} dari ${ESTATES.length} estate sudah ada data produksi`
     : `<span class="dot off"></span>Belum ada data - unggah Excel tiap estate di halaman &ldquo;Data &amp; Sumber&rdquo;`;
   document.getElementById("emptyDash").style.display = anyData ? "none" : "block";
   document.getElementById("dashBody").style.display = anyData ? "block" : "none";
